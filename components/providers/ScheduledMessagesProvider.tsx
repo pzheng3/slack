@@ -198,10 +198,30 @@ export function ScheduledMessagesProvider({
       if (!msg) return;
 
       if (!msg.conversation_id) {
-        console.error(
-          "Cannot send now: no conversation_id on scheduled message",
-          id
-        );
+        // For messages without a resolved conversation (new_agent, people types),
+        // move send_at to the past and let the server handle conversation
+        // creation, message insertion, and AI reply — same as the poller does.
+        const { error } = await supabase
+          .from("scheduled_messages")
+          .update({ send_at: new Date(Date.now() - 1000).toISOString() })
+          .eq("id", id)
+          .eq("status", "pending");
+
+        if (error) {
+          console.error(
+            "Failed to expedite scheduled message:",
+            error.message
+          );
+          return;
+        }
+
+        try {
+          await fetch("/api/send-scheduled", { method: "POST" });
+        } catch {
+          /* network error — the cron will pick it up */
+        }
+
+        await fetchMessages();
         return;
       }
 
@@ -234,7 +254,7 @@ export function ScheduledMessagesProvider({
 
       setMessages((prev) => prev.filter((m) => m.id !== id));
     },
-    [supabase]
+    [supabase, fetchMessages]
   );
 
   /**
